@@ -1,0 +1,8 @@
+{
+  "name": "Pacific Card Sorting Tool - V2",
+  "description": "A clean, modern card sorting application for researchers. Create studies, manage participants, and analyze results with interactive similarity matrices.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,28 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ocean: #1177bb;
+  --color-lagoon: #2a9d8f;
+  --color-palm: #2e7d32;
+  --color-sand: #f6efdf;
+  --color-coconut: #3b3128;
+  --color-coral: #ef6c57;
+
+  --color-primary: var(--color-ocean);
+  --color-secondary: var(--color-lagoon);
+  --color-accent: var(--color-coral);
+  --color-success: var(--color-palm);
+  --color-light: var(--color-sand);
+  --color-dark: var(--color-coconut);
+}
+
+@layer base {
+  body {
+    @apply bg-light text-dark font-sans leading-relaxed;
+  }
+}
+
+.patterns-bg {
+  background-size: 160px 160px;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='80' height='80' viewBox='0 0 80 80'><g fill='none' stroke='rgba(255,255,255,0.18)' stroke-width='1'><path d='M0 40 L40 0 L80 40 L40 80 Z'/><path d='M40 0 L40 80 M0 40 L80 40'/></g></svg>");
+}

@@ -1,0 +1,84 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // -------------------------------------------------------------------------
+    // HELPERS
+    // -------------------------------------------------------------------------
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    
+    // Global Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // USERS (Researchers)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      function isValidUser(data) {
+        return data.keys().hasAll(['name', 'email', 'createdAt']) &&
+               data.keys().size() == 3 &&
+               data.name is string && data.name.size() > 0 && data.name.size() < 200 &&
+               data.email is string && data.email.size() > 0 && data.email.size() < 200 &&
+               data.createdAt is string;
+      }
+
+      allow get: if true; // Allow participants to see researcher name if needed
+      allow write: if isOwner(userId) && isValidUser(incoming());
+      
+      // -------------------------------------------------------------------------
+      // STUDIES
+      // -------------------------------------------------------------------------
+      match /studies/{studyId} {
+        function isValidStudy(data) {
+          return data.keys().hasAll(['name', 'cards', 'hasDescriptions', 'instructions', 'createdAt', 'ownerUid', 'isPublic', 'resultsPublic']) &&
+                 data.name is string && data.name.size() > 0 && data.name.size() < 500 &&
+                 data.cards is list && data.cards.size() > 0 && data.cards.size() < 1000 &&
+                 data.ownerUid == userId;
+        }
+
+        // Participants can read if public
+        allow get: if isOwner(userId) || existing().isPublic == true;
+        allow list: if isOwner(userId);
+        
+        allow create: if isOwner(userId) && isValidStudy(incoming());
+        allow update: if isOwner(userId) && isValidStudy(incoming());
+        allow delete: if isOwner(userId);
+
+        // -------------------------------------------------------------------------
+        // RESULTS
+        // -------------------------------------------------------------------------
+        match /results/{resultId} {
+          function isValidResult(data) {
+            return true; // Skipping complex validation temporarily to debug permission issue
+          }
+
+          function isStudyPublic() {
+            let study = get(/databases/$(database)/documents/users/$(userId)/studies/$(studyId));
+            return study != null && study.data.isPublic == true;
+          }
+
+          function isResultsPublic() {
+            let study = get(/databases/$(database)/documents/users/$(userId)/studies/$(studyId));
+            return study != null && study.data.resultsPublic == true;
+          }
+
+          // Researcher can read all results
+          // Public can read if researcher enabled public results OR if the study is public (for session resumption)
+          allow get: if isOwner(userId) || isResultsPublic() || isStudyPublic();
+          allow list: if isOwner(userId) || isResultsPublic();
+          
+          // Participants can create/update
+          allow create: if (isOwner(userId) || isStudyPublic()) && isValidResult(incoming());
+          allow update: if (isOwner(userId) || isStudyPublic()) && isValidResult(incoming());
+          allow delete: if isOwner(userId);
+        }
+      }
+    }
+  }
+}

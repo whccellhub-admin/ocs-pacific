@@ -1,0 +1,59 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Researcher profile",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "email": { "type": "string" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["name", "email", "createdAt"]
+    },
+    "Study": {
+      "title": "Study",
+      "description": "Card sorting study configuration",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "cards": { "type": "array" },
+        "hasDescriptions": { "type": "boolean" },
+        "instructions": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "isPublic": { "type": "boolean" },
+        "resultsPublic": { "type": "boolean" }
+      },
+      "required": ["name", "ownerUid", "createdAt"]
+    },
+    "Result": {
+      "title": "Result",
+      "description": "Participant sorting result",
+      "type": "object",
+      "properties": {
+        "participant": { "type": "object" },
+        "categories": { "type": "array" },
+        "status": { "type": "string" },
+        "timestamp": { "type": "string" },
+        "completedAt": { "type": "string" },
+        "durationMs": { "type": "number" },
+        "feedback": { "type": "string" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "Researcher profiles"
+    },
+    "/users/{userId}/studies/{studyId}": {
+      "schema": "Study",
+      "description": "Card sorting studies"
+    },
+    "/users/{userId}/studies/{studyId}/results/{resultId}": {
+      "schema": "Result",
+      "description": "Participant submissions"
+    }
+  }
+}
