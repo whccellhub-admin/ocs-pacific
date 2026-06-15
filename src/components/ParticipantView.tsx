@@ -1,8 +1,9 @@
 import { useState, useEffect } from 'react';
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { db } from '../lib/firebase';
-import { doc, getDoc, updateDoc, collection, addDoc, serverTimestamp } from 'firebase/firestore';
+import { db, auth } from '../lib/firebase';
+import { signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { doc, getDoc, updateDoc, collection, addDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { 
   Info, 
   HelpCircle, 
@@ -15,7 +16,9 @@ import {
   Clock,
   Play,
   Loader2,
-  Eye
+  Eye,
+  Save,
+  ChevronRight
 } from 'lucide-react';
 import { ReactSortable } from 'react-sortablejs';
 import { Study, ParticipantMeta, SortingCategory, Card } from '../types';
@@ -33,6 +36,7 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
   const [study, setStudy] = useState<Study | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [participantUid, setParticipantUid] = useState<string | null>(null);
   
   const [showMetadataModal, setShowMetadataModal] = useState(true);
   const [showInstructionsModal, setShowInstructionsModal] = useState(false);
@@ -49,10 +53,34 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
   const [submissionId, setSubmissionId] = useState<string | null>(null);
   const [currentStep, setCurrentStep] = useState<'metadata' | 'questions' | 'instructions' | 'sorting' | 'review'>('metadata');
   const [isSaving, setIsSaving] = useState(false);
+  const [lastSaved, setLastSaved] = useState<Date | null>(null);
   const [finishError, setFinishError] = useState<string | null>(null);
   const [dropzoneCards, setDropzoneCards] = useState<{ id: string, text: string, desc?: string }[]>([]);
   const [categoryReasons, setCategoryReasons] = useState<Record<string, string>>({});
   const [categoryRecommendations, setCategoryRecommendations] = useState<Record<string, string>>({});
+
+  // Initialize Auth
+  useEffect(() => {
+    if (isPreview) {
+      setParticipantUid('preview-user');
+      return;
+    }
+
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      if (user) {
+        setParticipantUid(user.uid);
+      } else {
+        signInAnonymously(auth).catch(err => {
+          console.warn("Auth failed, falling back to local-only tracking", err);
+          // Don't set error, just proceed with local tracking
+          // The error was blocking participants
+          setParticipantUid('local-only');
+        });
+      }
+    });
+
+    return () => unsubscribe();
+  }, [isPreview]);
 
   useEffect(() => {
     async function loadStudy() {
@@ -69,40 +97,60 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
           setStudy(data);
 
           // Check for existing session to resume
+          // Priority: 1. Auth UID if we have it, 2. LocalStorage
           const savedSessionId = localStorage.getItem(`study_session_${studyId}`);
-          if (savedSessionId && !isPreview) {
+          
+          if (!isPreview) {
             try {
-              const sessionRef = doc(db, 'users', uid, 'studies', studyId, 'results', savedSessionId);
-              const sessionSnap = await getDoc(sessionRef);
-              
-              if (sessionSnap.exists()) {
-                const sessionData = sessionSnap.data();
-                if (sessionData.status === 'started') {
-                  // Restore session
-                  setSubmissionId(savedSessionId);
-                  setMetadata(sessionData.participant);
-                  setPreAnswers(sessionData.preAnswers || {});
-                  
-                  if (sessionData.unsortedCards) setUnsortedCards(sessionData.unsortedCards);
-                  else {
-                    const initialCards = data.cards.map((c, i) => {
-                      const text = typeof c === 'string' ? c : c.text;
-                      const desc = typeof c === 'string' ? undefined : c.desc;
-                      return { id: `card-${i}`, text, desc };
-                    });
-                    setUnsortedCards(initialCards);
-                  }
+              // Try to find a started session for this studyId
+              // If we have a savedSessionId, use it.
+              let sessionRef = null;
+              if (savedSessionId) {
+                sessionRef = doc(db, 'users', uid, 'studies', studyId, 'results', savedSessionId);
+              }
 
-                  if (sessionData.categories) setCategories(sessionData.categories);
-                  if (sessionData.startTime) setStartTime(sessionData.startTime);
-                  
-                  setShowMetadataModal(false);
-                  setCurrentStep('sorting');
-                  setLoading(false);
-                  return;
+              if (sessionRef) {
+                const sessionSnap = await getDoc(sessionRef);
+                
+                if (sessionSnap.exists()) {
+                  const sessionData = sessionSnap.data() as any;
+                  if (sessionData.status === 'started') {
+                    // Restore session
+                    setSubmissionId(sessionSnap.id);
+                    setMetadata(sessionData.participant || {});
+                    setPreAnswers(sessionData.preAnswers || {});
+                    setFeedback(sessionData.feedback || '');
+                    setCategoryReasons(sessionData.categoryReasons || {});
+                    setCategoryRecommendations(sessionData.categoryRecommendations || {});
+                    
+                    if (sessionData.unsortedCards) setUnsortedCards(sessionData.unsortedCards);
+                    else {
+                      const initialCards = data.cards.map((c, i) => {
+                        const text = typeof c === 'string' ? c : c.text;
+                        const desc = typeof c === 'string' ? undefined : c.desc;
+                        return { id: `card-${i}`, text, desc };
+                      });
+                      setUnsortedCards(initialCards);
+                    }
+
+                    if (sessionData.categories) setCategories(sessionData.categories);
+                    if (sessionData.startTime) setStartTime(sessionData.startTime);
+                    if (sessionData.currentStep) setCurrentStep(sessionData.currentStep);
+                    
+                    // Show progress banner or auto-skip steps
+                    if (sessionData.currentStep && sessionData.currentStep !== 'metadata') {
+                      setShowMetadataModal(false);
+                    }
+                    if (sessionData.currentStep === 'instructions') {
+                      setShowInstructionsModal(true);
+                    }
+
+                    setLoading(false);
+                    return;
+                  }
+                } else {
+                  localStorage.removeItem(`study_session_${studyId}`);
                 }
-              } else {
-                localStorage.removeItem(`study_session_${studyId}`);
               }
             } catch (sessionErr) {
               console.warn("Could not load previous session", sessionErr);
@@ -131,7 +179,7 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
 
   // Auto-save logic
   useEffect(() => {
-    if (!submissionId || isPreview || finished || currentStep !== 'sorting') return;
+    if (!submissionId || isPreview || finished) return;
 
     const timer = setTimeout(async () => {
       setIsSaving(true);
@@ -139,19 +187,64 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
         await updateDoc(doc(db, 'users', uid, 'studies', studyId, 'results', submissionId), {
           unsortedCards,
           categories,
+          participant: metadata,
+          preAnswers,
+          categoryReasons,
+          categoryRecommendations,
+          feedback,
+          currentStep,
           updatedAt: serverTimestamp()
         });
+        setLastSaved(new Date());
       } catch (err) {
         console.error("Auto-save failed", err);
       } finally {
         setIsSaving(false);
       }
-    }, 2000); // Debounce for 2 seconds
+    }, 3000); // Debounce for 3 seconds
 
     return () => clearTimeout(timer);
-  }, [unsortedCards, categories, submissionId, isPreview, finished, currentStep, uid, studyId]);
+  }, [unsortedCards, categories, submissionId, isPreview, finished, currentStep, metadata, preAnswers, categoryReasons, categoryRecommendations, feedback, uid, studyId]);
 
-  const handleStart = () => {
+  const saveProgress = async () => {
+    if (isPreview) return;
+    
+    setIsSaving(true);
+    try {
+      const data = {
+        participant: metadata,
+        preAnswers: preAnswers || {},
+        unsortedCards: unsortedCards || [],
+        categories: categories || [],
+        categoryReasons: categoryReasons || {},
+        categoryRecommendations: categoryRecommendations || {},
+        feedback: feedback || '',
+        currentStep: currentStep || 'metadata',
+        status: 'started',
+        participantUid: participantUid,
+        updatedAt: serverTimestamp()
+      };
+
+      if (submissionId) {
+        await updateDoc(doc(db, 'users', uid, 'studies', studyId, 'results', submissionId), data);
+      } else {
+        const res = await addDoc(collection(db, 'users', uid, 'studies', studyId, 'results'), {
+          ...data,
+          startTime: startTime || Date.now(),
+          timestamp: new Date().toISOString()
+        });
+        setSubmissionId(res.id);
+        localStorage.setItem(`study_session_${studyId}`, res.id);
+      }
+      setLastSaved(new Date());
+    } catch (err) {
+      console.error("Manual save failed", err);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleStart = async () => {
     // Validate required demographic fields
     const config = study?.demographicsConfig || [];
     const enabledFields = config.filter(f => f.enabled);
@@ -163,6 +256,9 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
       }
     }
     
+    // Save progress as soon as metadata is provided
+    await saveProgress();
+
     if (study?.preQuestions && study.preQuestions.length > 0) {
       setShowMetadataModal(false);
       setCurrentStep('questions');
@@ -173,7 +269,7 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
     }
   };
 
-  const handleFinishQuestions = () => {
+  const handleFinishQuestions = async () => {
     // Validate required questions
     if (study?.preQuestions) {
       for (const q of study.preQuestions) {
@@ -185,30 +281,18 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
     }
     setCurrentStep('instructions');
     setShowInstructionsModal(true);
+    await saveProgress();
   };
 
   const handleBeginSorting = async () => {
     setShowInstructionsModal(false);
     setCurrentStep('sorting');
-    const now = Date.now();
-    setStartTime(now);
-    
-    // Create initial "started" record (unless in preview)
-    if (!isPreview) {
-      try {
-        const res = await addDoc(collection(db, 'users', uid, 'studies', studyId, 'results'), {
-          participant: metadata,
-          preAnswers,
-          status: 'started',
-          startTime: now,
-          timestamp: new Date().toISOString()
-        });
-        setSubmissionId(res.id);
-        localStorage.setItem(`study_session_${studyId}`, res.id);
-      } catch (err) {
-        console.warn('Could not record start time in database');
-      }
+    if (!startTime) {
+      const now = Date.now();
+      setStartTime(now);
     }
+    
+    await saveProgress();
   };
 
   const addCategory = () => {
@@ -285,6 +369,8 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
     } else {
       setShowFeedbackModal(true);
     }
+    
+    await saveProgress();
   };
 
   const submitFinal = async () => {
@@ -317,7 +403,8 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
       if (submissionId) {
         await updateDoc(doc(db, 'users', uid, 'studies', studyId, 'results', submissionId), {
           ...resultData,
-          unsortedCards: [] // Clear progress tracking on completion
+          unsortedCards: [], // Clear progress tracking on completion
+          currentStep: 'completed'
         });
       } else {
         await addDoc(collection(db, 'users', uid, 'studies', studyId, 'results'), {
@@ -339,7 +426,7 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
     return (
       <div className="flex flex-col items-center justify-center p-20 text-ocean">
         <Loader2 className="w-10 h-10 animate-spin mb-4" />
-        <p className="font-semibold">Loading your session...</p>
+        <p className="font-semibold">Initializing secure session...</p>
       </div>
     );
   }
@@ -401,18 +488,28 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
               <Clock className="w-3.5 h-3.5" />
               Sorting in progress
             </p>
-            {isSaving && (
-              <p className="text-ocean/40 font-bold text-[10px] uppercase tracking-widest flex items-center gap-1.5">
-                <Loader2 className="w-3 h-3 animate-spin" />
-                Saving...
-              </p>
+            {submissionId && !isPreview && (
+              <div className="flex items-center gap-4">
+                {isSaving ? (
+                  <p className="text-ocean/40 font-bold text-[10px] uppercase tracking-widest flex items-center gap-1.5">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Saving...
+                  </p>
+                ) : lastSaved ? (
+                  <p className="text-coconut/30 font-bold text-[10px] uppercase tracking-widest flex items-center gap-1.5">
+                    <Save className="w-3 h-3" />
+                    Progress saved {lastSaved.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </p>
+                ) : null}
+              </div>
             )}
           </div>
         </div>
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
           {finishError && (
             <span className="text-coral text-sm font-bold animate-pulse">{finishError}</span>
           )}
+          
           <button
             onClick={() => setShowInstructionsModal(true)}
             className="flex items-center gap-2 bg-white border border-sand text-coconut/70 px-4 py-2 rounded-xl text-sm font-bold hover:bg-sand/30"
@@ -420,6 +517,18 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
             <HelpIcon className="w-4 h-4" />
             Instructions
           </button>
+
+          {!isPreview && (
+            <button
+              onClick={saveProgress}
+              disabled={isSaving}
+              className="flex items-center gap-2 bg-white border border-sand text-ocean px-4 py-2 rounded-xl text-sm font-bold hover:bg-ocean/5 transition-all"
+              title="Save progress for later"
+            >
+              {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              Save Progress
+            </button>
+          )}
           
           <button
             onClick={handleFinish}
@@ -589,6 +698,12 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-coconut/80 backdrop-blur-sm" />
           <div className="relative w-full max-w-xl bg-white rounded-3xl shadow-2xl p-8 overflow-y-auto max-h-[90vh]">
+            {submissionId && (
+              <div className="mb-6 bg-ocean/10 text-ocean p-4 rounded-2xl flex items-center gap-3">
+                <Save className="w-5 h-5" />
+                <p className="text-sm font-bold">Resuming your previous session...</p>
+              </div>
+            )}
             <div className="text-center mb-8">
                 <div className="w-16 h-16 bg-ocean/10 rounded-2xl flex items-center justify-center mx-auto mb-4">
                   <Play className="w-8 h-8 text-ocean fill-current" />
@@ -646,9 +761,10 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
 
               <button
               onClick={handleStart}
-              className="w-full mt-8 bg-ocean text-white font-bold py-4 rounded-2xl shadow-lg hover:translate-y-[-1px] active:translate-y-[1px] transition-all"
+              className="w-full mt-8 bg-ocean text-white font-bold py-4 rounded-2xl shadow-lg hover:translate-y-[-1px] active:translate-y-[1px] transition-all flex items-center justify-center gap-2"
             >
               Continue to Instructions
+              <ChevronRight className="w-5 h-5" />
             </button>
           </div>
         </div>
@@ -667,7 +783,7 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
                 {study.preQuestions.map((q) => (
                   <div key={q.id} className="space-y-3">
                     <label className="text-sm font-bold text-coconut flex items-center gap-1.5">
-                      {q.text}
+                       {q.text}
                       {q.required && <span className="text-coral">*</span>}
                     </label>
                     
@@ -704,9 +820,10 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
 
               <button
               onClick={handleFinishQuestions}
-              className="w-full mt-10 bg-ocean text-white font-bold py-4 rounded-2xl shadow-lg hover:translate-y-[-1px] transition-all"
+              className="w-full mt-10 bg-ocean text-white font-bold py-4 rounded-2xl shadow-lg hover:translate-y-[-1px] transition-all flex items-center justify-center gap-2"
             >
               Go to Instructions
+              <ChevronRight className="w-5 h-5" />
             </button>
           </div>
         </div>
@@ -751,7 +868,7 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
               </div>
 
               <div className="space-y-6">
-                {categories.filter(c => c.cards.length > 0).map((cat) => (
+                {(categories || []).filter(c => c.cards.length > 0).map((cat) => (
                   <div key={cat.id} className="space-y-4 p-5 bg-sand/10 rounded-2xl border border-sand shadow-sm">
                     <h4 className="font-bold text-ocean flex items-center gap-2">
                        <span className="text-xl">❝</span> {cat.name}
@@ -799,7 +916,8 @@ export default function ParticipantView({ uid, studyId, isPreview = false, navig
                   Back to Sorting
                 </button>
                 <button
-                  onClick={() => {
+                  onClick={async () => {
+                    await saveProgress();
                     setCurrentStep('sorting'); // reset just in case
                     setShowFeedbackModal(true);
                   }}
